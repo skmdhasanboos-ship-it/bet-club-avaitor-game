@@ -26,11 +26,8 @@
         .plus-minus { display: flex; justify-content: space-between; align-items: center; padding: 2px 5px; }
         .plus-minus button { background: none; border: 1px solid #444; color: #888; width: 22px; height: 22px; border-radius: 50%; cursor: pointer; font-weight: bold; }
         .plus-minus input { background: transparent; border: none; color: white; text-align: center; width: 60px; font-weight: bold; font-size: 14px; outline: none; }
-        
-        /* Quick Bet Buttons Style */
         .quick-bets { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 4px; margin-top: 5px; }
         .q-btn { background: #000; border: 1px solid #333; color: #ccc; font-size: 10px; padding: 4px; border-radius: 5px; cursor: pointer; }
-
         .btn-main { flex: 1; height: 60px; border-radius: 12px; border: none; color: white; font-weight: 800; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; text-transform: uppercase; }
         .btn-bet { background: #28a745; box-shadow: inset 0 -4px 0 rgba(0,0,0,0.2); }
         .btn-cashout { background: #ffc107; color: black; box-shadow: inset 0 -4px 0 rgba(0,0,0,0.2); }
@@ -50,7 +47,7 @@
     <div class="history-bar" id="history-signals"></div>
 
     <div class="header">
-        <div class="brand-name">AVIATOR</div>
+        <div class="brand-name" onclick="window.history.back()" style="cursor:pointer">← AVIATOR</div>
         <div class="balance-box">৳ <span id="balance">0.00</span></div>
     </div>
 
@@ -105,7 +102,7 @@
 
 <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/9.6.10/firebase-app.js";
-    import { getDatabase, ref, onValue, runTransaction, set, push } from "https://www.gstatic.com/firebasejs/9.6.10/firebase-database.js";
+    import { getDatabase, ref, onValue, runTransaction, set, push, update } from "https://www.gstatic.com/firebasejs/9.6.10/firebase-database.js";
 
     const firebaseConfig = {
         apiKey: "AIzaSyC8oS1bG1VTO-7p7qtpnfMrimev86SDjIQ",
@@ -122,15 +119,33 @@
     const urlParams = new URLSearchParams(window.location.search);
     let userPhone = urlParams.get('user') || localStorage.getItem('userPhone');
 
+    // ব্যালেন্স এবং টার্নওভার সিঙ্ক ফাংশন
     if (userPhone) {
         onValue(ref(db, 'users/' + userPhone), (snapshot) => {
             const data = snapshot.val();
             if (data) {
                 window.globalBalance = parseFloat(data.balance);
+                window.globalTurnover = parseFloat(data.turnover || 0);
                 document.getElementById('balance').innerText = window.globalBalance.toFixed(2);
             }
         });
     }
+
+    // বেট ধরলে ব্যালেন্স এবং টার্নওভার কমানোর জন্য নতুন ফাংশন
+    window.updateSecureBalanceAndTurnover = (change, isBetting) => {
+        if (!userPhone) return;
+        runTransaction(ref(db, 'users/' + userPhone), (curr) => {
+            if (curr) {
+                curr.balance = (curr.balance || 0) + change;
+                // যদি ইউজার বেট ধরে (change < 0), তবে টার্নওভার কমবে
+                if (isBetting && change < 0) {
+                    let betVal = Math.abs(change);
+                    curr.turnover = Math.max(0, (curr.turnover || 0) - betVal);
+                }
+            }
+            return curr;
+        });
+    };
 
     const marketRef = ref(db, 'market_sync');
     const historyRef = ref(db, 'market_history');
@@ -182,11 +197,6 @@
             }
         }, 1000);
     }
-
-    window.updateSecureBalance = (change) => {
-        if (!userPhone) return;
-        runTransaction(ref(db, 'users/' + userPhone + '/balance'), (curr) => (curr || 0) + change);
-    };
 
     document.getElementById('start-btn').onclick = function() {
         document.getElementById('sound-overlay').style.display = 'none';
@@ -250,17 +260,31 @@
     window.handleAction = (p) => {
         let amt = parseFloat(document.getElementById('amt'+p).value);
         if (!window.isFlying) {
-            if (!bets[p].active) { if (window.globalBalance >= amt) { bets[p].amt = amt; bets[p].active = true; window.updateSecureBalance(-amt); }
-            } else { window.updateSecureBalance(bets[p].amt); bets[p].active = false; }
+            if (!bets[p].active) { 
+                if (window.globalBalance >= amt) { 
+                    bets[p].amt = amt; 
+                    bets[p].active = true; 
+                    window.updateSecureBalanceAndTurnover(-amt, true); // টার্নওভার কমবে
+                }
+            } else { 
+                window.updateSecureBalanceAndTurnover(bets[p].amt, false); // ক্যান্সেল করলে টাকা ফেরত আসবে
+                bets[p].active = false; 
+            }
         } else {
             if (bets[p].active && !bets[p].cashed) {
-                let win = bets[p].amt * multiplier; bets[p].cashed = true; bets[p].active = false;
-                window.updateSecureBalance(win);
+                let win = bets[p].amt * multiplier; 
+                bets[p].cashed = true; 
+                bets[p].active = false;
+                window.updateSecureBalanceAndTurnover(win, false); // উইন করলে টাকা যোগ হবে
                 document.getElementById('win-amount').innerText = multiplier.toFixed(2) + "x";
                 document.getElementById('win-popup').classList.add('show');
                 setTimeout(() => document.getElementById('win-popup').classList.remove('show'), 2000);
             } else if (!bets[p].waiting && !bets[p].cashed) {
-                if (window.globalBalance >= amt) { bets[p].amt = amt; bets[p].waiting = true; window.updateSecureBalance(-amt); }
+                if (window.globalBalance >= amt) { 
+                    bets[p].amt = amt; 
+                    bets[p].waiting = true; 
+                    window.updateSecureBalanceAndTurnover(-amt, true); // পরবর্তী রাউন্ডের জন্য বেট ধরলে টার্নওভার কমবে
+                }
             }
         }
         updateButton(p);
@@ -275,7 +299,6 @@
         btn.className = bets[p].waiting || bets[p].cashed ? "btn-main btn-waiting" : (bets[p].active && window.isFlying ? "btn-main btn-cashout" : "btn-main btn-bet");
     }
 
-    // New Functions for Quick Bet and Amount Change
     window.setAmt = (p, val) => document.getElementById('amt'+p).value = val.toFixed(2);
     window.changeAmt = (p, v) => document.getElementById('amt'+p).value = Math.max(10, parseFloat(document.getElementById('amt'+p).value) + v).toFixed(2);
 </script>
